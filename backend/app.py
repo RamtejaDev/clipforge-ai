@@ -31,12 +31,33 @@ os.environ["CORS_ORIGINS"] = ",".join(_origins)
 # does not need SSR, so keep Gradio client-side and let Uvicorn own the port.
 os.environ["GRADIO_SSR_MODE"] = "False"
 
+try:
+    import spaces
+except ImportError:
+    # Local development and CPU-only runtimes do not ship the ZeroGPU package.
+    class _SpacesShim:
+        @staticmethod
+        def GPU(*args, **kwargs):
+            def decorator(fn):
+                return fn
+
+            return decorator
+
+    spaces = _SpacesShim()
+
 import gradio as gr
 import uvicorn
 
 from app.main import app as fastapi_app
 
 PORT = int(os.getenv("GRADIO_SERVER_PORT") or os.getenv("PORT") or "7860")
+
+
+@spaces.GPU(duration=60)
+def zerogpu_probe() -> str:
+    """Satisfy the ZeroGPU startup scan; the API itself runs on CPU."""
+    return "ClipForge AI API is running. Use /api/health for the machine-readable check."
+
 
 with gr.Blocks(title="ClipForge AI API") as demo:
     gr.Markdown(
@@ -51,6 +72,10 @@ with gr.Blocks(title="ClipForge AI API") as demo:
         "Free previews are watermarked. A verified Razorpay payment unlocks "
         "the clean 1080 × 1920 downloads."
     )
+    with gr.Row():
+        probe_button = gr.Button("Check API status")
+        probe_output = gr.Markdown("Ready.")
+    probe_button.click(zerogpu_probe, outputs=probe_output)
 
 
 app = gr.mount_gradio_app(

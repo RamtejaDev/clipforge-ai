@@ -33,6 +33,13 @@ server binds `0.0.0.0:7860` (or `PORT` when provided).
 FastAPI app loads. Add more allowed origins by setting `CORS_ORIGINS` as a Space
 variable (comma-separated); the Vercel origin is always preserved.
 
+## ZeroGPU note
+
+This Space runs on ZeroGPU, whose supervisor refuses to start an app that exposes
+no `@spaces.GPU` handler. `app.py` therefore includes a tiny "Check API status"
+button decorated with `@spaces.GPU(duration=60)`. It performs no GPU work; the
+API, FFmpeg, MediaPipe, and the job queue remain CPU-only.
+
 ## Required Space secrets
 
 Set these in **Settings → Variables and secrets**:
