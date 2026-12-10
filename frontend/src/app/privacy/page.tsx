@@ -225,8 +225,8 @@ export default function PrivacyPage() {
         <p>
           We aim to acknowledge complaints promptly and resolve them within 30
           days. If you are not satisfied, you may use the remedies available
-          under applicable Indian law, including the Data Protection Board of
-          India once it is operational.
+          under applicable Indian law, including approaching the Data Protection
+          Board of India where it has jurisdiction.
         </p>
       </LegalSection>
     </LegalShell>
