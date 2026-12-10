@@ -25,6 +25,11 @@ if VERCEL_ORIGIN not in _origins:
     _origins.append(VERCEL_ORIGIN)
 os.environ["CORS_ORIGINS"] = ",".join(_origins)
 
+# Hugging Face enables Gradio SSR in some Space runtimes. SSR starts a Node
+# proxy on 7860, which would collide with the Uvicorn server below. This app
+# does not need SSR, so keep Gradio client-side and let Uvicorn own the port.
+os.environ["GRADIO_SSR_MODE"] = "False"
+
 import gradio as gr
 import uvicorn
 from fastapi.responses import RedirectResponse
@@ -60,6 +65,7 @@ app = gr.mount_gradio_app(
     path="/gradio",
     server_name="0.0.0.0",
     server_port=PORT,
+    ssr_mode=False,
 )
 
 
