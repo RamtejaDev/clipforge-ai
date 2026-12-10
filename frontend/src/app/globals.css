@@ -1,0 +1,123 @@
+@import "tailwindcss";
+
+:root {
+  --background: #06070a;
+  --foreground: #f5f5ef;
+  --accent: #ccff55;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  background: var(--background);
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Helvetica, Arial, sans-serif;
+  font-synthesis-weight: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+a,
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+::selection {
+  background: var(--accent);
+  color: #0a0c05;
+}
+
+.hero-atmosphere {
+  background:
+    radial-gradient(ellipse 70% 55% at 78% 8%, rgba(143, 124, 255, 0.1), transparent 65%),
+    radial-gradient(ellipse 55% 50% at 16% 2%, rgba(204, 255, 85, 0.055), transparent 70%),
+    linear-gradient(180deg, #080a0e 0%, #06070a 48%);
+}
+
+.hero-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 68px 68px;
+  -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 0%, black 20%, transparent 75%);
+  mask-image: radial-gradient(ellipse 80% 70% at 50% 0%, black 20%, transparent 75%);
+  opacity: 0.53;
+}
+
+.phone-texture {
+  background:
+    radial-gradient(circle at 20% 25%, rgba(193, 255, 84, 0.25), transparent 28%),
+    radial-gradient(circle at 80% 15%, rgba(127, 96, 255, 0.35), transparent 32%),
+    radial-gradient(circle at 70% 72%, rgba(255, 112, 163, 0.22), transparent 36%),
+    linear-gradient(160deg, #151b17 0%, #10131b 45%, #111019 100%);
+}
+
+.phone-texture::before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background-image:
+    linear-gradient(110deg, transparent 0 46%, rgba(255, 255, 255, 0.09) 46.3%, transparent 47%),
+    linear-gradient(20deg, transparent 0 58%, rgba(255, 255, 255, 0.04) 58.4%, transparent 59%);
+  mix-blend-mode: screen;
+}
+
+.phone-texture::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.18) 0%, transparent 30%, rgba(0, 0, 0, 0.68) 100%);
+}
+
+.floating-card,
+.float-delayed {
+  --tilt: -3deg;
+  animation: float 7s ease-in-out infinite;
+}
+
+.float-delayed {
+  --tilt: 2deg;
+  animation-delay: -3.2s;
+}
+
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(var(--tilt));
+  }
+  50% {
+    transform: translateY(-10px) rotate(var(--tilt));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .floating-card,
+  .float-delayed {
+    animation: none;
+  }
+}

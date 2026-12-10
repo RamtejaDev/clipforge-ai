@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+data
+outputs
+tmp
+*.log
+.git
+.gitignore
+smoke_test.py
+tests
