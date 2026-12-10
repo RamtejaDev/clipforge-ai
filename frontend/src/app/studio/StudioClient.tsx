@@ -6,10 +6,13 @@ import { FormEvent, useEffect, useState } from "react";
 import { LogoMark } from "@/components/LogoMark";
 import { SiteFooter } from "@/components/SiteFooter";
 import {
+  ALLOWED_VIDEO_EXTENSIONS,
   ApiError,
+  MAX_UPLOAD_BYTES,
   apiDocsUrl,
   createJob,
   createRazorpayOrder,
+  createUploadJob,
   getJob,
   getPaymentConfig,
   mediaUrl,
@@ -171,6 +174,32 @@ function YouTubeIcon({ className = "size-4" }: { className?: string }) {
       <path d="M21.6 7.2a2.8 2.8 0 0 0-2-2C17.8 4.7 12 4.7 12 4.7s-5.8 0-7.6.5a2.8 2.8 0 0 0-2 2A29 29 0 0 0 2 12a29 29 0 0 0 .4 4.8 2.8 2.8 0 0 0 2 2c1.8.5 7.6.5 7.6.5s5.8 0 7.6-.5a2.8 2.8 0 0 0 2-2A29 29 0 0 0 22 12a29 29 0 0 0-.4-4.8ZM10 15.2V8.8l5.5 3.2-5.5 3.2Z" />
     </svg>
   );
+}
+
+function UploadIcon({ className = "size-4" }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      className={className}
+      fill="none"
+      viewBox="0 0 24 24"
+    >
+      <path
+        d="M12 16V4m0 0 4.2 4.2M12 4 7.8 8.2M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.6"
+      />
+    </svg>
+  );
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function Spinner({ className = "size-5" }: { className?: string }) {
@@ -605,6 +634,9 @@ function PaymentPanel({
 
 export default function StudioClient() {
   const [videoUrl, setVideoUrl] = useState("");
+  const [sourceMode, setSourceMode] = useState<"youtube" | "upload">("youtube");
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [session, setSession] = useState<JobSession | null>(null);
   const [job, setJob] = useState<JobStatus | null>(null);
   const [initializing, setInitializing] = useState(true);
@@ -667,7 +699,7 @@ export default function StudioClient() {
           setJob(null);
           setInitializing(false);
           setFormError(
-            "That job session has expired. Paste a YouTube link to start a new pack.",
+            "That job session has expired. Paste a YouTube link or upload a video to start a new pack.",
           );
           return;
         }
@@ -718,8 +750,71 @@ export default function StudioClient() {
     };
   }, [completedUnpaid, session]);
 
+  const selectVideoFile = (file: File | null) => {
+    setFormError(null);
+    setUploadProgress(null);
+    if (!file) {
+      setVideoFile(null);
+      return;
+    }
+    const dot = file.name.lastIndexOf(".");
+    const suffix = dot >= 0 ? file.name.slice(dot).toLowerCase() : "";
+    if (!(ALLOWED_VIDEO_EXTENSIONS as readonly string[]).includes(suffix)) {
+      setVideoFile(null);
+      setFormError("Choose an MP4, MOV, or MKV file.");
+      return;
+    }
+    if (file.size === 0) {
+      setVideoFile(null);
+      setFormError("That file is empty.");
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setVideoFile(null);
+      setFormError("That file is larger than 500 MB.");
+      return;
+    }
+    setVideoFile(file);
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setFormError(null);
+    setPollError(null);
+    setPaymentError(null);
+    setPaymentNotice(null);
+
+    if (sourceMode === "upload") {
+      if (!videoFile) {
+        setFormError("Choose an MP4, MOV, or MKV file first.");
+        return;
+      }
+      if (videoFile.size > MAX_UPLOAD_BYTES) {
+        setFormError("That file is larger than 500 MB.");
+        return;
+      }
+      setSubmitting(true);
+      setUploadProgress(0);
+      try {
+        const created = await createUploadJob(videoFile, setUploadProgress);
+        setUploadProgress(100);
+        const nextSession = {
+          jobId: created.job_id,
+          token: created.access_token,
+        };
+        saveSession(nextSession);
+        setJob(created.job);
+        setSession(nextSession);
+        setInitializing(false);
+      } catch (error) {
+        setUploadProgress(null);
+        setFormError(errorMessage(error));
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const trimmed = videoUrl.trim();
     if (!validYouTubeUrl(trimmed)) {
       setFormError("Paste a valid YouTube watch, Shorts, live, or youtu.be link.");
@@ -727,10 +822,6 @@ export default function StudioClient() {
     }
 
     setSubmitting(true);
-    setFormError(null);
-    setPollError(null);
-    setPaymentError(null);
-    setPaymentNotice(null);
     try {
       const created = await createJob(trimmed);
       const nextSession = {
@@ -753,6 +844,9 @@ export default function StudioClient() {
     setSession(null);
     setJob(null);
     setVideoUrl("");
+    setSourceMode("youtube");
+    setVideoFile(null);
+    setUploadProgress(null);
     setFormError(null);
     setPollError(null);
     setPaymentError(null);
@@ -906,13 +1000,14 @@ export default function StudioClient() {
             </span>
           </div>
           <h1 className="mt-6 text-balance text-[2.85rem] font-semibold leading-[0.96] tracking-[-0.06em] sm:text-6xl">
-            One link.
+            One video.
             <span className="block text-white/35">Three scroll-stoppers.</span>
           </h1>
           <p className="mt-5 max-w-xl text-pretty text-[14px] leading-7 text-white/40">
-            Paste a YouTube URL. We&apos;ll find three strong moments, reframe
-            them for 9:16, and caption every word. Preview free, then unlock
-            clean HD downloads for {job?.payment.amount_display || "₹49"}.
+            Paste a YouTube URL or upload a video file. We&apos;ll find three
+            strong moments, reframe them for 9:16, and caption every word.
+            Preview free, then unlock clean HD downloads for{" "}
+            {job?.payment.amount_display || "₹49"}.
           </p>
         </div>
 
@@ -936,12 +1031,55 @@ export default function StudioClient() {
                   aria-hidden="true"
                   className="absolute right-0 top-0 h-48 w-48 rounded-full bg-[#ccff55]/[0.055] blur-[60px]"
                 />
-                <div className="relative flex flex-wrap items-center justify-between gap-3">
+                <div
+                  aria-label="Video source"
+                  className="relative inline-flex w-full rounded-xl border border-white/[0.08] bg-black/25 p-1 sm:w-auto"
+                  role="tablist"
+                >
+                  <button
+                    aria-selected={sourceMode === "youtube"}
+                    className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-[11px] font-semibold transition-colors sm:flex-none ${
+                      sourceMode === "youtube"
+                        ? "bg-[#ccff55] text-[#0a0c05] shadow-[0_6px_20px_-10px_rgba(204,255,85,0.7)]"
+                        : "text-white/40 hover:text-white/70"
+                    }`}
+                    onClick={() => {
+                      setSourceMode("youtube");
+                      setFormError(null);
+                      setUploadProgress(null);
+                    }}
+                    role="tab"
+                    type="button"
+                  >
+                    <YouTubeIcon className="size-3.5" />
+                    Paste YouTube Link
+                  </button>
+                  <button
+                    aria-selected={sourceMode === "upload"}
+                    className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-[11px] font-semibold transition-colors sm:flex-none ${
+                      sourceMode === "upload"
+                        ? "bg-[#ccff55] text-[#0a0c05] shadow-[0_6px_20px_-10px_rgba(204,255,85,0.7)]"
+                        : "text-white/40 hover:text-white/70"
+                    }`}
+                    onClick={() => {
+                      setSourceMode("upload");
+                      setFormError(null);
+                      setUploadProgress(null);
+                    }}
+                    role="tab"
+                    type="button"
+                  >
+                    <UploadIcon className="size-3.5" />
+                    Upload Video File (MP4)
+                  </button>
+                </div>
+
+                <div className="relative mt-5 flex flex-wrap items-center justify-between gap-3">
                   <label
                     className="text-[10px] font-bold uppercase tracking-[0.18em] text-white/40"
-                    htmlFor="youtube-url"
+                    htmlFor={sourceMode === "youtube" ? "youtube-url" : "video-file"}
                   >
-                    YouTube video URL
+                    {sourceMode === "youtube" ? "YouTube video URL" : "Video file"}
                   </label>
                   <div className="flex items-center gap-3 text-[9px] text-white/25">
                     <span className="flex items-center gap-1.5">
@@ -956,42 +1094,112 @@ export default function StudioClient() {
                 </div>
 
                 <div className="relative mt-3 flex flex-col gap-2.5 sm:flex-row">
-                  <div className="relative flex-1">
-                    <YouTubeIcon className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-red-400/75" />
-                    <input
-                      autoComplete="url"
-                      className="h-14 w-full rounded-2xl border border-white/[0.09] bg-black/25 pl-11 pr-4 text-[13px] text-white outline-none transition placeholder:text-white/20 focus:border-[#ccff55]/40 focus:ring-4 focus:ring-[#ccff55]/[0.06]"
-                      id="youtube-url"
-                      inputMode="url"
-                      onChange={(event) => {
-                        setVideoUrl(event.target.value);
-                        if (formError) setFormError(null);
-                      }}
-                      placeholder="https://www.youtube.com/watch?v=..."
-                      required
-                      spellCheck={false}
-                      type="url"
-                      value={videoUrl}
-                    />
-                  </div>
+                  {sourceMode === "youtube" ? (
+                    <div className="relative flex-1">
+                      <YouTubeIcon className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-red-400/75" />
+                      <input
+                        autoComplete="url"
+                        className="h-14 w-full rounded-2xl border border-white/[0.09] bg-black/25 pl-11 pr-4 text-[13px] text-white outline-none transition placeholder:text-white/20 focus:border-[#ccff55]/40 focus:ring-4 focus:ring-[#ccff55]/[0.06]"
+                        id="youtube-url"
+                        inputMode="url"
+                        onChange={(event) => {
+                          setVideoUrl(event.target.value);
+                          if (formError) setFormError(null);
+                        }}
+                        placeholder="https://www.youtube.com/watch?v=..."
+                        required
+                        spellCheck={false}
+                        type="url"
+                        value={videoUrl}
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex-1">
+                      <label
+                        className="flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-2xl border border-dashed border-white/[0.14] bg-black/25 px-4 py-2.5 text-left transition-colors hover:border-[#ccff55]/40 hover:bg-[#ccff55]/[0.03]"
+                        htmlFor="video-file"
+                        onDragOver={(event) => event.preventDefault()}
+                        onDrop={(event) => {
+                          event.preventDefault();
+                          selectVideoFile(event.dataTransfer.files?.[0] ?? null);
+                        }}
+                      >
+                        <input
+                          accept=".mp4,.mov,.mkv,video/mp4,video/quicktime,video/x-matroska"
+                          className="sr-only"
+                          id="video-file"
+                          onChange={(event) => {
+                            selectVideoFile(event.target.files?.[0] ?? null);
+                            event.target.value = "";
+                          }}
+                          type="file"
+                        />
+                        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#ccff55]/10 text-[#ccff55]">
+                          <UploadIcon className="size-4" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[12px] font-semibold text-white/75">
+                            {videoFile
+                              ? videoFile.name
+                              : "Choose an MP4, MOV, or MKV file"}
+                          </span>
+                          <span className="mt-0.5 block text-[10px] text-white/30">
+                            {videoFile
+                              ? `${formatFileSize(videoFile.size)} · click to choose another`
+                              : "Up to 500 MB · drag and drop or click to browse"}
+                          </span>
+                        </span>
+                        {videoFile && (
+                          <CheckCircle className="size-4 shrink-0 text-[#ccff55]" />
+                        )}
+                      </label>
+                    </div>
+                  )}
                   <button
-                    className="group flex h-14 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-[#ccff55] px-6 text-[12px] font-bold text-[#0a0c05] shadow-[0_12px_36px_-14px_rgba(204,255,85,0.8)] transition-transform hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0 sm:min-w-[190px]"
-                    disabled={submitting}
+                    className="group flex h-14 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-[#ccff55] px-6 text-[12px] font-bold text-[#0a0c05] shadow-[0_12px_36px_-14px_rgba(204,255,85,0.8)] transition-transform hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0 sm:min-w-[210px]"
+                    disabled={
+                      submitting || (sourceMode === "upload" && !videoFile)
+                    }
                     type="submit"
                   >
                     {submitting ? (
                       <>
                         <Spinner className="size-4" />
-                        Queueing...
+                        {sourceMode === "upload"
+                          ? uploadProgress !== null && uploadProgress < 100
+                            ? `Uploading ${uploadProgress}%`
+                            : "Preparing..."
+                          : "Queueing..."}
                       </>
                     ) : (
                       <>
-                        Forge 3 Reels
+                        {sourceMode === "upload"
+                          ? "Upload & Forge 3 Reels"
+                          : "Forge 3 Reels"}
                         <ArrowRight className="transition-transform group-hover:translate-x-0.5" />
                       </>
                     )}
                   </button>
                 </div>
+
+                {sourceMode === "upload" &&
+                  submitting &&
+                  uploadProgress !== null && (
+                    <div className="relative mt-3">
+                      <div className="flex items-center justify-between gap-3 text-[10px] text-white/35">
+                        <span className="truncate">
+                          {videoFile?.name || "Uploading video"}
+                        </span>
+                        <span className="tabular-nums">{uploadProgress}%</span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-[#ccff55] transition-[width] duration-300"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
 
                 {formError && (
                   <p

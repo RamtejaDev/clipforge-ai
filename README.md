@@ -4,8 +4,8 @@ Turn one long YouTube video into three vertical, captioned Reels.
 
 ClipForge AI now ships a complete MVP flow with a retention-focused edit:
 
-1. Paste a YouTube URL in the Next.js Studio.
-2. A background FastAPI worker downloads and processes the video.
+1. Paste a YouTube URL or upload an MP4/MOV/MKV file in the Next.js Studio.
+2. A background FastAPI worker downloads or accepts the video and processes it.
 3. DeepSeek finds complete micro-stories with a 3-second pattern interrupt,
    open loop, and satisfying payoff, and writes a 4–5 word hook headline.
 4. MediaPipe/OpenCV computes one stable 9:16 speaker crop per clip, smoothed
@@ -143,6 +143,7 @@ the policies change.
 | `GROQ_WHISPER_MODEL` | Defaults to `whisper-large-v3`. |
 | `DEEPSEEK_MODEL` | Defaults to `deepseek-chat`. |
 | `YTDLP_COOKIES_FILE` | Netscape cookies file if YouTube blocks downloads. |
+| `YTDLP_COOKIES_B64` | Base64 Netscape cookies; decoded to `/tmp/yt_cookies.txt` on startup. |
 | `YTDLP_JS_RUNTIME` | `deno`, `node`, or `bun` for YouTube JS challenges; auto-detected. |
 | `YTDLP_REMOTE_COMPONENTS` | Remote EJS challenge solver; defaults to `ejs:github`. |
 | `CLIPFORGE_DATA_DIR` | Persistent directory for SQLite + generated media. |
@@ -288,8 +289,8 @@ For either platform, the API is exposed at `/api/*` and Swagger at `/docs`.
 ## User flow
 
 ```text
-Studio form
-   │  POST /api/jobs
+Studio form (YouTube URL or file upload)
+   │  POST /api/jobs  or  POST /api/jobs/upload
    ▼
 SQLite job row → async queue → engine.py in a worker thread
    │                               │
@@ -309,7 +310,8 @@ GET /api/jobs/{id} 1s poll    720×1280 preview streams
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `POST` | `/api/jobs` | None | Create and queue a video job. |
+| `POST` | `/api/jobs` | None | Create and queue a job from a YouTube URL. |
+| `POST` | `/api/jobs/upload` | None | Upload an MP4/MOV/MKV (≤500 MB) and queue the same pipeline. |
 | `GET` | `/api/jobs/{job_id}` | `X-Job-Token` | Live status, progress, clip URLs, payment state. |
 | `GET` | `/api/jobs/{job_id}/clips/{n}/preview` | `?token=` | Stream the watermarked preview. |
 | `GET` | `/api/jobs/{job_id}/clips/{n}/poster` | `?token=` | Preview poster image. |
@@ -323,6 +325,11 @@ Each created job returns a one-time `access_token`. Only its SHA-256 hash is
 stored in SQLite. The Studio keeps the raw token in this browser's local storage
 so a refresh can restore the active job. Clean source clips are never exposed by
 a static directory; all media is resolved against the job's private directory.
+
+Direct uploads are streamed to `jobs/<job_id>/source.mp4` in 1 MB chunks. The
+API probes the file before queueing, rejects anything over 500 MB with `413`,
+and deletes rejected temporary files. Uploaded masters are removed after the
+clean clips and previews have been rendered.
 
 ## How the engine works
 
@@ -419,6 +426,11 @@ MP4s, ASS caption files, transcript, selection, and manifest.
 
 ## Verification performed
 
+- [x] Direct upload endpoint: 202 for a valid MP4, 400 for bad extensions/content, private `source.mp4` + `source.json`, temp cleanup
+- [x] Local-source pipeline rendered a 1080×1920 clip without a YouTube download
+- [x] Job manager forwarded `source.mp4`/original title and removed the master after previews
+- [x] Live yt-dlp metadata and a 19s download succeeded via the `tv_embedded` fallback (source was 320×240)
+- [x] `YTDLP_COOKIES_B64` decoded to a private cookies file; invalid base64 stayed non-fatal
 - [x] Python/Ruff/compile checks
 - [x] Next.js ESLint and production build
 - [x] Live DeepSeek Indian/Telugu editor prompt returned three complete arcs with 4–5 word headlines
@@ -467,8 +479,9 @@ Before taking real traffic:
 
 ## Troubleshooting
 
-- **YouTube sign-in / bot check**: export a Netscape `cookies.txt` and set
-  `YTDLP_COOKIES_FILE`.
+- **YouTube sign-in / bot check**: paste a base64 Netscape cookies file into
+  `YTDLP_COOKIES_B64` (or set `YTDLP_COOKIES_FILE`). The engine also retries the
+  `tv_embedded`, `android`, and `web` clients in order before asking for cookies.
 - **Groq 401**: verify `GROQ_API_KEY`.
 - **DeepSeek 402**: add credits to the DeepSeek account.
 - **Payments disabled**: set both Razorpay keys and restart the API. The Studio

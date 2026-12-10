@@ -21,6 +21,7 @@ Requires GROQ_API_KEY and DEEPSEEK_API_KEY in backend/.env.
 from __future__ import annotations
 
 import argparse
+import base64
 import importlib.util
 import json
 import logging
@@ -31,6 +32,7 @@ import re
 import shutil
 import statistics
 import subprocess
+import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
@@ -64,6 +66,21 @@ AUDIO_CHUNK_SECONDS = 2_500.0
 MAX_GROQ_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_TRANSCRIPT_CHARS_PER_REQUEST = 100_000
 FALLBACK_HOOK_HEADLINE = "This Moment Changes Everything"
+DEFAULT_COOKIES_PATH = Path("/tmp/yt_cookies.txt")
+MAX_COOKIES_BYTES = 5 * 1024 * 1024
+YOUTUBE_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+# Try clients one at a time. Some yt-dlp builds abort the whole extraction when
+# the Web client fails alongside other clients, so a combined list is not a
+# reliable fallback. This still covers tv_embedded, android, and web in order.
+YOUTUBE_PLAYER_CLIENTS: tuple[tuple[str, ...], ...] = (
+    ("tv_embedded",),
+    ("android",),
+    ("web",),
+)
 
 logger = logging.getLogger("clipforge.engine")
 
@@ -836,13 +853,30 @@ class _DownloadProgress:
             logger.debug("yt-dlp reported a download error event.")
 
 
-def _ytdlp_options(cookies_file: Path | None) -> dict[str, Any]:
+def _ytdlp_options(
+    cookies_file: Path | None,
+    player_client: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    clients = list(player_client or YOUTUBE_PLAYER_CLIENTS[0])
     options: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
         "noplaylist": True,
         "socket_timeout": 30,
+        "extractor_retries": 3,
+        "http_headers": {
+            "User-Agent": YOUTUBE_USER_AGENT,
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+        # The Web client is PO-token aware; yt-dlp automatically uses a PO token
+        # when one is available. Cookies are preferred when supplied, but public
+        # links often work without them.
+        "extractor_args": {
+            "youtube": {
+                "player_client": clients,
+            }
+        },
     }
     if cookies_file:
         options["cookiefile"] = str(cookies_file)
@@ -876,7 +910,8 @@ def _download_error_message(exc: Exception) -> str:
     if any(token in message.lower() for token in ("sign in", "bot", "login", "cookies")):
         hints.append(
             "YouTube may be requiring authentication. Export a Netscape cookies.txt "
-            "file and set YTDLP_COOKIES_FILE in backend/.env."
+            "file and set YTDLP_COOKIES_FILE, or base64-encode it into "
+            "YTDLP_COOKIES_B64 (decoded to /tmp/yt_cookies.txt)."
         )
     if "ffmpeg" in message.lower():
         hints.append("Make sure ffmpeg/ffprobe are on PATH.")
@@ -891,22 +926,42 @@ def fetch_video_info(
 ) -> VideoInfo:
     import yt_dlp
 
-    options = _ytdlp_options(cookies_file)
-    options.update(
-        {
-            "skip_download": True,
-            "extract_flat": False,
-            "ffmpeg_location": str(Path(ffmpeg_path).parent),
-        }
-    )
-    try:
-        with yt_dlp.YoutubeDL(options) as ydl:
-            raw = ydl.extract_info(url, download=False)
-    except Exception as exc:  # yt_dlp.utils.DownloadError and extractor errors
-        raise EngineError(_download_error_message(exc)) from exc
+    raw: Any = None
+    last_error: Exception | None = None
+    for player_clients in YOUTUBE_PLAYER_CLIENTS:
+        options = _ytdlp_options(cookies_file, player_clients)
+        options.update(
+            {
+                "skip_download": True,
+                "extract_flat": False,
+                "ffmpeg_location": str(Path(ffmpeg_path).parent),
+            }
+        )
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                raw = ydl.extract_info(url, download=False)
+        except Exception as exc:  # noqa: BLE001 - try the next YouTube client.
+            last_error = exc
+            logger.warning(
+                "YouTube metadata client %s failed: %s",
+                ",".join(player_clients),
+                str(exc)[:300],
+            )
+            continue
+        if raw and isinstance(raw, dict):
+            logger.info(
+                "YouTube metadata resolved with client %s.",
+                ",".join(player_clients),
+            )
+            break
+        last_error = EngineError("yt-dlp did not return video metadata.")
 
     if not raw or not isinstance(raw, dict):
-        raise EngineError("yt-dlp did not return video metadata.")
+        if isinstance(last_error, EngineError):
+            raise last_error
+        raise EngineError(
+            _download_error_message(last_error or EngineError("unknown error"))
+        ) from last_error
     if raw.get("_type") in {"playlist", "multi_video"}:
         entries = [entry for entry in raw.get("entries") or [] if entry]
         if not entries:
@@ -954,28 +1009,55 @@ def download_video(
         "bv*[height<=720]+ba/"
         "b[height<=720]"
     )
-    options = _ytdlp_options(cookies_file)
-    options.update(
-        {
-            "format": format_spec,
-            "outtmpl": str(work_dir / "source.%(ext)s"),
-            "merge_output_format": "mp4",
-            "overwrites": True,
-            "continuedl": True,
-            "retries": 5,
-            "fragment_retries": 5,
-            "concurrent_fragment_downloads": 4,
-            "progress_hooks": [progress.hook],
-            "ffmpeg_location": str(Path(tools.ffmpeg).parent),
-        }
-    )
+    result: Any = None
+    last_error: Exception | None = None
+    for player_clients in YOUTUBE_PLAYER_CLIENTS:
+        for stale in work_dir.glob("source.*"):
+            if stale.is_file():
+                stale.unlink(missing_ok=True)
+        options = _ytdlp_options(cookies_file, player_clients)
+        options.update(
+            {
+                "format": format_spec,
+                "outtmpl": str(work_dir / "source.%(ext)s"),
+                "merge_output_format": "mp4",
+                "overwrites": True,
+                "continuedl": True,
+                "retries": 5,
+                "fragment_retries": 5,
+                "concurrent_fragment_downloads": 4,
+                "progress_hooks": [progress.hook],
+                "ffmpeg_location": str(Path(tools.ffmpeg).parent),
+            }
+        )
 
-    logger.info("Downloading at up to 720p: %s", info.title)
-    try:
-        with yt_dlp.YoutubeDL(options) as ydl:
-            result = ydl.extract_info(url, download=True)
-    except Exception as exc:
-        raise EngineError(_download_error_message(exc)) from exc
+        logger.info(
+            "Downloading at up to 720p with client %s: %s",
+            ",".join(player_clients),
+            info.title,
+        )
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                result = ydl.extract_info(url, download=True)
+        except Exception as exc:  # noqa: BLE001 - try the next client.
+            last_error = exc
+            logger.warning(
+                "Download client %s failed: %s",
+                ",".join(player_clients),
+                str(exc)[:300],
+            )
+            continue
+        if result:
+            logger.info("Download completed with client %s.", ",".join(player_clients))
+            break
+        last_error = EngineError("yt-dlp did not return a download result.")
+
+    if result is None:
+        if isinstance(last_error, EngineError):
+            raise last_error
+        raise EngineError(
+            _download_error_message(last_error or EngineError("unknown error"))
+        ) from last_error
 
     candidates: list[Path] = []
     if isinstance(result, dict):
@@ -2354,14 +2436,57 @@ def _require_keys() -> tuple[str, str]:
     return groq_key, deepseek_key
 
 
+def _default_cookies_path() -> Path:
+    """Prefer /tmp for containers, falling back to the OS temp directory."""
+    try:
+        DEFAULT_COOKIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        return DEFAULT_COOKIES_PATH
+    except OSError:
+        return Path(tempfile.gettempdir()) / "yt_cookies.txt"
+
+
+def prepare_cookies_from_env() -> Path | None:
+    """Decode YTDLP_COOKIES_B64 into a private Netscape cookies file.
+
+    Returns the cookies path when a decoded or configured file exists. Invalid
+    base64 is logged and ignored so a bad secret does not take the API down.
+    """
+    encoded = (os.getenv("YTDLP_COOKIES_B64") or "").strip()
+    configured = (os.getenv("YTDLP_COOKIES_FILE") or "").strip()
+    path = Path(configured).expanduser() if configured else _default_cookies_path()
+
+    if encoded:
+        try:
+            normalized = encoded.replace("-", "+").replace("_", "/")
+            padding = "=" * (-len(normalized) % 4)
+            decoded = base64.b64decode(normalized + padding, validate=False)
+            if not decoded:
+                raise ValueError("decoded cookies are empty")
+            if len(decoded) > MAX_COOKIES_BYTES:
+                raise ValueError("decoded cookies exceed 5 MB")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(decoded)
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+            logger.info("Decoded YTDLP_COOKIES_B64 to %s.", path)
+        except Exception as exc:  # noqa: BLE001 - never block startup on bad cookies.
+            logger.warning("Could not decode YTDLP_COOKIES_B64: %s", exc)
+
+    if path.is_file() and path.stat().st_size > 0:
+        return path
+    return None
+
+
 def _cookies_path() -> Path | None:
+    prepared = prepare_cookies_from_env()
+    if prepared is not None:
+        return prepared
     raw = (os.getenv("YTDLP_COOKIES_FILE") or "").strip()
     if not raw:
         return None
-    path = Path(raw).expanduser()
-    if not path.is_file():
-        raise EngineError(f"YTDLP_COOKIES_FILE does not exist: {path}")
-    return path
+    raise EngineError(f"YTDLP_COOKIES_FILE does not exist: {Path(raw)}")
 
 
 def _make_run_dir(output_dir: Path | None, info: VideoInfo) -> Path:
@@ -2388,11 +2513,12 @@ def run_pipeline(
     args: argparse.Namespace,
     *,
     progress_callback: ProgressCallback | None = None,
+    local_source: Path | None = None,
+    local_title: str | None = None,
 ) -> Path:
     _report_progress(progress_callback, 1, "starting", "Preparing the engine...")
     groq_key, deepseek_key = _require_keys()
     tools = locate_tools()
-    cookies_file = _cookies_path()
     style = SubtitleStyle.from_env(args.font, args.font_size)
 
     groq_model = (os.getenv("GROQ_WHISPER_MODEL") or "whisper-large-v3").strip()
@@ -2417,36 +2543,62 @@ def run_pipeline(
         min_seconds = max(5.0, args.clip_seconds * 0.5)
 
     logger.info("ClipForge AI engine v%s", VERSION)
-    logger.info("Fetching video metadata...")
-    _report_progress(
-        progress_callback,
-        3,
-        "fetching_metadata",
-        "Fetching video details from YouTube...",
-    )
-    info = fetch_video_info(args.url, cookies_file, tools.ffmpeg)
-    run_dir = _make_run_dir(args.output_dir, info)
-    work_dir = run_dir / "_work"
-    work_dir.mkdir(parents=True, exist_ok=True)
-    logger.info("Title: %s", info.title)
-    if info.duration:
-        logger.info("Duration: %s", _format_clock(info.duration))
-    logger.info("Output: %s", run_dir)
-    _report_progress(
-        progress_callback,
-        7,
-        "fetching_metadata",
-        f"Found “{info.title}”. Starting download...",
-    )
+    if local_source is not None:
+        source_path = local_source.expanduser().resolve()
+        if not source_path.is_file():
+            raise EngineError("The uploaded video file is missing.")
+        title = (local_title or source_path.stem or "Uploaded video").strip()[:200]
+        info = VideoInfo(
+            video_id=_slugify(title, fallback="upload"),
+            title=title,
+            duration=None,
+            uploader=None,
+            webpage_url=f"upload://{_slugify(title, fallback='upload')}",
+        )
+        run_dir = _make_run_dir(args.output_dir, info)
+        work_dir = run_dir / "_work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        source = source_path
+        logger.info("Title: %s", info.title)
+        logger.info("Output: %s", run_dir)
+        _report_progress(
+            progress_callback,
+            10,
+            "preparing_audio",
+            f"Reading “{info.title}”...",
+        )
+    else:
+        logger.info("Fetching video metadata...")
+        _report_progress(
+            progress_callback,
+            3,
+            "fetching_metadata",
+            "Fetching video details from YouTube...",
+        )
+        cookies_file = _cookies_path()
+        info = fetch_video_info(args.url, cookies_file, tools.ffmpeg)
+        run_dir = _make_run_dir(args.output_dir, info)
+        work_dir = run_dir / "_work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        logger.info("Title: %s", info.title)
+        if info.duration:
+            logger.info("Duration: %s", _format_clock(info.duration))
+        logger.info("Output: %s", run_dir)
+        _report_progress(
+            progress_callback,
+            7,
+            "fetching_metadata",
+            f"Found “{info.title}”. Starting download...",
+        )
+        source = download_video(
+            args.url,
+            info,
+            work_dir,
+            tools,
+            cookies_file,
+            progress_callback=progress_callback,
+        )
 
-    source = download_video(
-        args.url,
-        info,
-        work_dir,
-        tools,
-        cookies_file,
-        progress_callback=progress_callback,
-    )
     _report_progress(
         progress_callback,
         37,

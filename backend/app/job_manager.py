@@ -259,6 +259,21 @@ class JobManager:
         job_dir.mkdir(parents=True, exist_ok=True)
         previews_dir.mkdir(parents=True, exist_ok=True)
 
+        local_source = job_dir / "source.mp4"
+        if not local_source.is_file():
+            local_source = None
+        local_title: str | None = None
+        if local_source is not None:
+            try:
+                source_meta = json.loads(
+                    (job_dir / "source.json").read_text(encoding="utf-8")
+                )
+                original_name = str(source_meta.get("original_filename") or "").strip()
+            except (OSError, ValueError, TypeError):
+                original_name = ""
+            if original_name:
+                local_title = Path(original_name).stem or None
+
         def report(percent: int, stage: str, message: str) -> None:
             # Reserve the last portion of the bar for preview generation.
             mapped = min(82, round(percent * 0.82))
@@ -285,7 +300,12 @@ class JobManager:
             debug=False,
         )
 
-        run_dir = engine.run_pipeline(args, progress_callback=report)
+        run_dir = engine.run_pipeline(
+            args,
+            progress_callback=report,
+            local_source=local_source,
+            local_title=local_title,
+        )
         manifest_path = run_dir / "manifest.json"
         if not manifest_path.is_file():
             raise JobProcessingError("The engine did not produce a manifest.")
@@ -360,6 +380,11 @@ class JobManager:
                     "clean_filename": clean_path.name,
                 }
             )
+
+        if local_source is not None:
+            # The uploaded master is no longer needed once previews exist.
+            local_source.unlink(missing_ok=True)
+            (job_dir / "source.json").unlink(missing_ok=True)
 
         self.store.update_progress(
             job_id,

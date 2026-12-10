@@ -2,6 +2,9 @@ export const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 ).replace(/\/$/, "");
 
+export const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
+export const ALLOWED_VIDEO_EXTENSIONS = [".mp4", ".mov", ".mkv"] as const;
+
 export type JobStatusValue = "queued" | "processing" | "completed" | "failed";
 
 export interface JobClip {
@@ -147,6 +150,77 @@ export async function createJob(youtubeUrl: string): Promise<CreatedJob> {
   return apiFetch<CreatedJob>("/api/jobs", {
     method: "POST",
     body: JSON.stringify({ youtube_url: youtubeUrl }),
+  });
+}
+
+function uploadErrorMessage(body: unknown, status: number): string {
+  if (body && typeof body === "object" && "detail" in body) {
+    const detail = (body as { detail?: unknown }).detail;
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail)) {
+      const messages = detail
+        .map((item) =>
+          item && typeof item === "object" && "msg" in item
+            ? String((item as { msg?: unknown }).msg ?? "")
+            : "",
+        )
+        .filter(Boolean);
+      if (messages.length) return messages.join(" ");
+    }
+  }
+  if (status === 413) return "The video must be 500 MB or smaller.";
+  if (status === 415) return "Upload an MP4, MOV, or MKV file.";
+  if (status >= 500) return "The upload failed on the server. Please try again.";
+  return `Upload failed (${status}).`;
+}
+
+export function createUploadJob(
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<CreatedJob> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append("file", file);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE_URL}/api/jobs/upload`);
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable || !onProgress) return;
+      const percent = Math.round((event.loaded / event.total) * 100);
+      try {
+        onProgress(Math.max(0, Math.min(100, percent)));
+      } catch {
+        // Progress UI errors should never abort an upload.
+      }
+    };
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        body = null;
+      }
+      if (
+        xhr.status >= 200 &&
+        xhr.status < 300 &&
+        body &&
+        typeof body === "object" &&
+        "job_id" in body
+      ) {
+        resolve(body as CreatedJob);
+        return;
+      }
+      reject(new ApiError(uploadErrorMessage(body, xhr.status), xhr.status));
+    };
+    xhr.onerror = () => {
+      reject(
+        new ApiError(
+          "Could not upload the video. Check your connection and try again.",
+          0,
+        ),
+      );
+    };
+    xhr.onabort = () => reject(new ApiError("The upload was cancelled.", 0));
+    xhr.send(form);
   });
 }
 

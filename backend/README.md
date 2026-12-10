@@ -53,6 +53,9 @@ Set these in **Settings → Variables and secrets**:
 
 Optional: `CORS_ORIGINS`, `FACE_DETECTOR_BACKEND`, `FACE_SAMPLE_SECONDS`,
 `FACE_WINDOW_SECONDS`, `SUBTITLE_TELUGU_FONT`, `CLIPFORGE_DATA_DIR`.
+For YouTube bot checks on cloud IPs, add `YTDLP_COOKIES_B64` (base64 Netscape
+cookies); it is decoded to `/tmp/yt_cookies.txt` at startup. Public videos also
+fall back through the `tv_embedded`, `android`, and `web` clients.
 
 Do not put secrets in `app.py`, `requirements.txt`, or the repository.
 

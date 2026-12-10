@@ -8,24 +8,42 @@ after a verified Razorpay payment.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import secrets
+import shutil
+import sys
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import parse_qs, quote, urlparse
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request, status
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from .config import Settings
+from .config import BACKEND_DIR, Settings
 from .job_manager import JobManager
 from .payments import PaymentError, RazorpayService, webhook_json
 from .store import JOB_COMPLETED, JobStore
+
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+import engine
 
 logging.basicConfig(
     level=logging.INFO,
@@ -34,7 +52,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("clipforge.api")
 
-API_VERSION = "0.3.0"
+API_VERSION = "0.4.0"
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+ALLOWED_VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv"}
 YOUTUBE_HOSTS = {
     "youtube.com",
     "www.youtube.com",
@@ -154,6 +175,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_: FastAPI):
         resolved_settings.jobs_dir.mkdir(parents=True, exist_ok=True)
         resolved_settings.data_dir.mkdir(parents=True, exist_ok=True)
+        engine.prepare_cookies_from_env()
         if payments.configured:
             logger.info("Razorpay checkout enabled (₹49 packs).")
         else:
@@ -321,6 +343,136 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "access_token": access_token,
             "job": build_job_status(job, access_token),
         }
+
+    @app.post("/api/jobs/upload", status_code=status.HTTP_202_ACCEPTED)
+    async def create_upload_job(
+        request: Request,
+        file: Annotated[UploadFile, File(description="MP4, MOV, or MKV up to 500 MB")],
+        language: Annotated[str | None, Form()] = None,
+    ) -> dict[str, Any]:
+        """Accept a direct video upload and run the normal clipping pipeline."""
+        raw_name = re.split(r"[\\/]", file.filename or "")[-1].strip()
+        original_name = re.sub(r"[\x00-\x1f]", "", raw_name)[:180] or "video.mp4"
+        suffix = Path(original_name).suffix.lower()
+        if suffix not in ALLOWED_VIDEO_SUFFIXES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Upload an MP4, MOV, or MKV file.",
+            )
+
+        normalized_language: str | None = None
+        if language and language.strip():
+            normalized_language = language.strip().lower()
+            if not re.fullmatch(r"[a-z]{2,3}(?:-[a-z]{2,4})?", normalized_language):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Language must be a code such as en or en-us.",
+                )
+
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                declared_size = int(content_length)
+            except ValueError:
+                declared_size = 0
+            if declared_size > MAX_UPLOAD_BYTES + 2 * 1024 * 1024:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="The video must be 500 MB or smaller.",
+                )
+
+        resolved_settings.jobs_dir.mkdir(parents=True, exist_ok=True)
+        temp_dir = resolved_settings.jobs_dir / f".upload-{uuid.uuid4().hex}"
+        temp_dir.mkdir(parents=True, exist_ok=False)
+        destination = temp_dir / "source.mp4"
+        total_bytes = 0
+        try:
+            with destination.open("wb") as output:
+                while True:
+                    chunk = await file.read(UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_UPLOAD_BYTES:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail="The video must be 500 MB or smaller.",
+                        )
+                    output.write(chunk)
+
+            if total_bytes == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="The uploaded file is empty.",
+                )
+
+            tools = engine.locate_tools()
+            try:
+                metadata = await asyncio.to_thread(
+                    engine.probe_media,
+                    destination,
+                    tools,
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="That file is not a readable video.",
+                ) from exc
+
+            dimensions = engine.video_dimensions(metadata)
+            duration = engine.media_duration(metadata) or 0.0
+            if dimensions is None or duration <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="That file has no readable video stream.",
+                )
+
+            (temp_dir / "source.json").write_text(
+                json.dumps(
+                    {
+                        "original_filename": original_name,
+                        "size_bytes": total_bytes,
+                        "duration": round(duration, 3),
+                        "width": dimensions[0],
+                        "height": dimensions[1],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            job_id = str(uuid.uuid4())
+            access_token = secrets.token_urlsafe(32)
+            job_dir = resolved_settings.jobs_dir / job_id
+            temp_dir.rename(job_dir)
+            try:
+                job = store.create_job(
+                    job_id=job_id,
+                    access_token=access_token,
+                    youtube_url=f"upload://{original_name}",
+                    language=normalized_language,
+                    amount_paise=resolved_settings.price_paise,
+                    currency=resolved_settings.currency,
+                )
+            except Exception:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                raise
+
+            await manager.enqueue(job_id)
+            logger.info(
+                "Queued upload job %s (%s, %.1f MB).",
+                job_id,
+                original_name,
+                total_bytes / (1024 * 1024),
+            )
+            return {
+                "job_id": job_id,
+                "access_token": access_token,
+                "job": build_job_status(job, access_token),
+            }
+        finally:
+            if temp_dir.exists():
+                shutil.rmtree(temp_dir, ignore_errors=True)
+            await file.close()
 
     @app.get("/api/jobs/{job_id}")
     def get_job(
