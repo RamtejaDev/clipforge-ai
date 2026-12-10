@@ -3,22 +3,36 @@ title: ClipForge AI API
 emoji: 🎬
 colorFrom: yellow
 colorTo: gray
-sdk: docker
-app_port: 7860
+sdk: gradio
+sdk_version: 6.33.0
+python_version: "3.12"
+app_file: app.py
 pinned: false
 ---
 
 # ClipForge AI API
 
-FastAPI + FFmpeg + MediaPipe container for the ClipForge AI clipping engine.
+FastAPI + FFmpeg + MediaPipe backend for the ClipForge AI clipping engine, packaged
+as a Hugging Face **Gradio SDK** Space.
 
-Use this directory as the root of a Hugging Face Docker Space. The included
-`Dockerfile`:
+`app.py` keeps FastAPI as the host application so every `/api/*` route from
+`app.main` keeps working. A small Gradio status page is mounted at `/gradio`, and
+the root `/` redirects there. The server binds `0.0.0.0:7860` (or `PORT` when
+provided).
 
-- installs FFmpeg, DejaVu fonts, OpenCV, and MediaPipe
-- bundles `assets/models/blaze_face_full_range.tflite`
-- runs as UID 1000 with writable `/app/data`
-- listens on `PORT`, defaulting to `7860`
+## Files
+
+- `app.py` — Gradio SDK entrypoint; mounts the existing FastAPI app.
+- `requirements.txt` — includes `gradio==6.33.0` plus the engine dependencies.
+- `packages.txt` — FFmpeg, Noto/DejaVu fonts, and OpenCV/MediaPipe runtime libraries.
+- `Dockerfile` — still available for Render or a Hugging Face Docker SDK Space;
+  the Gradio SDK ignores it.
+
+## CORS
+
+`app.py` adds `https://clipforge-ai-plum.vercel.app` to `CORS_ORIGINS` before the
+FastAPI app loads. Add more allowed origins by setting `CORS_ORIGINS` as a Space
+variable (comma-separated); the Vercel origin is always preserved.
 
 ## Required Space secrets
 
@@ -29,17 +43,19 @@ Set these in **Settings → Variables and secrets**:
 - `RAZORPAY_KEY_ID`
 - `RAZORPAY_KEY_SECRET`
 - `RAZORPAY_WEBHOOK_SECRET` (recommended)
-- `CORS_ORIGINS` = your deployed frontend origin, e.g.
-  `https://clipforge.example.com`
 - `ENVIRONMENT` = `production`
 
-Optional: `FACE_DETECTOR_BACKEND`, `FACE_SAMPLE_SECONDS`,
+Optional: `CORS_ORIGINS`, `FACE_DETECTOR_BACKEND`, `FACE_SAMPLE_SECONDS`,
 `FACE_WINDOW_SECONDS`, `SUBTITLE_TELUGU_FONT`, `CLIPFORGE_DATA_DIR`.
+
+Do not put secrets in `app.py`, `requirements.txt`, or the repository.
 
 ## Health
 
 ```text
 GET /api/health
+GET /docs
+GET /gradio
 ```
 
 Free Hugging Face Spaces sleep after inactivity and use ephemeral storage.

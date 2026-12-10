@@ -32,9 +32,11 @@ clipforge-saas/
 │   ├── assets/fonts/         # Noto Sans Telugu Bold + OFL license
 │   ├── assets/overlays/      # Pre-rendered 1080x1920 vignette
 │   ├── engine.py             # Standalone video processing engine
+│   ├── app.py                # Hugging Face Gradio SDK entrypoint
+│   ├── packages.txt          # Hugging Face apt packages (FFmpeg, fonts, libs)
 │   ├── data/                 # SQLite DB + private job media (ignored by git)
 │   ├── outputs/              # CLI engine outputs (ignored by git)
-│   ├── Dockerfile            # HF Spaces / Render-ready container
+│   ├── Dockerfile            # Render / Docker SDK container
 │   ├── .dockerignore
 │   ├── render.yaml           # Optional Render Blueprint
 │   ├── requirements.txt
@@ -197,9 +199,51 @@ npm run lint
 npm run build
 ```
 
-## Docker deployment (HF Spaces / Render)
+## Deployment (Hugging Face Spaces / Render)
 
-The backend includes a self-contained image at `backend/Dockerfile`:
+### Hugging Face Spaces (Gradio SDK)
+
+`backend/` is ready to use as the root of a **Gradio SDK** Space. Its
+`backend/README.md` already contains:
+
+```yaml
+sdk: gradio
+sdk_version: 6.33.0
+app_file: app.py
+```
+
+- `app.py` keeps FastAPI as the host application, so every `/api/*` route from
+  `app.main` keeps working. A Gradio status page is mounted at `/gradio`, and
+  `/` redirects there.
+- It listens on `GRADIO_SERVER_PORT`, then `PORT`, defaulting to `7860`.
+- Before importing the API, it adds `https://clipforge-ai-plum.vercel.app` to
+  `CORS_ORIGINS`. Add more origins with the `CORS_ORIGINS` Space variable; the
+  Vercel origin is always preserved.
+- `packages.txt` installs FFmpeg, Noto/DejaVu fonts, and the OpenCV/MediaPipe
+  runtime libraries.
+- `requirements.txt` pins `gradio==6.33.0` alongside the engine dependencies.
+
+Steps:
+
+1. Create a **Gradio** Space.
+2. Use the `backend/` directory as the Space repository root.
+3. Add these Space secrets/variables:
+   `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `RAZORPAY_KEY_ID`,
+   `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`,
+   `ENVIRONMENT=production`, and optionally `CORS_ORIGINS`.
+4. Deploy the Next.js frontend separately (Vercel is a good free fit) and point
+   `NEXT_PUBLIC_API_URL` at the Space URL.
+
+Health checks: `/api/health`, interactive API docs at `/docs`, and the Gradio
+status page at `/gradio`.
+
+Hugging Face free Spaces sleep after inactivity and have ephemeral storage.
+In-progress jobs and uploaded media do not survive a restart; use paid persistent
+storage or object storage for production.
+
+### Docker (Render or Docker SDK)
+
+The backend also includes a self-contained image at `backend/Dockerfile`:
 
 - Python 3.11 slim
 - FFmpeg, fontconfig, DejaVu fonts
@@ -221,34 +265,9 @@ docker run --rm -p 7860:7860 --env-file .env clipforge-api
 Docker was not available on the development machine used for this upgrade, so
 the image definition was prepared and statically reviewed but not built here.
 
-### Hugging Face Spaces
-
-1. Create a **Docker** Space.
-2. Use the `backend/` directory as the Space repository root so the Dockerfile
-   is at the root.
-3. Add a Space README.md with this frontmatter:
-
-   ```yaml
-   ---
-   title: ClipForge AI API
-   emoji: 🎬
-   colorFrom: yellow
-   colorTo: gray
-   sdk: docker
-   app_port: 7860
-   ---
-   ```
-
-4. Add these Space secrets/variables:
-   `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `RAZORPAY_KEY_ID`,
-   `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`,
-   `ENVIRONMENT=production`, and `CORS_ORIGINS=https://YOUR_FRONTEND_DOMAIN`.
-5. Deploy the Next.js frontend separately (Vercel is a good free fit) and point
-   `NEXT_PUBLIC_API_URL` at the Space URL.
-
-Hugging Face free Spaces sleep after inactivity and have ephemeral storage.
-In-progress jobs and uploaded media do not survive a restart; use paid persistent
-storage or object storage for production.
+For a **Docker SDK** Space instead of Gradio, use `backend/` as the root and set
+the Space README frontmatter to `sdk: docker` with `app_port: 7860`. The Gradio
+entrypoint is ignored in that mode.
 
 ### Render
 
