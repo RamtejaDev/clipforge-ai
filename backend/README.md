@@ -16,9 +16,8 @@ FastAPI + FFmpeg + MediaPipe backend for the ClipForge AI clipping engine, packa
 as a Hugging Face **Gradio SDK** Space.
 
 `app.py` keeps FastAPI as the host application so every `/api/*` route from
-`app.main` keeps working. A small Gradio status page is mounted at `/gradio`, and
-the root `/` redirects there. The server binds `0.0.0.0:7860` (or `PORT` when
-provided).
+`app.main` keeps working. A small Gradio status page is mounted at `/`. The
+server binds `0.0.0.0:7860` (or `PORT` when provided).
 
 ## Files
 
@@ -53,9 +52,9 @@ Do not put secrets in `app.py`, `requirements.txt`, or the repository.
 ## Health
 
 ```text
+GET /
 GET /api/health
 GET /docs
-GET /gradio
 ```
 
 Free Hugging Face Spaces sleep after inactivity and use ephemeral storage.

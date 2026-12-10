@@ -213,8 +213,7 @@ app_file: app.py
 ```
 
 - `app.py` keeps FastAPI as the host application, so every `/api/*` route from
-  `app.main` keeps working. A Gradio status page is mounted at `/gradio`, and
-  `/` redirects there.
+  `app.main` keeps working. A Gradio status page is mounted at `/`.
 - It listens on `GRADIO_SERVER_PORT`, then `PORT`, defaulting to `7860`.
 - Before importing the API, it adds `https://clipforge-ai-plum.vercel.app` to
   `CORS_ORIGINS`. Add more origins with the `CORS_ORIGINS` Space variable; the
@@ -235,7 +234,7 @@ Steps:
    `NEXT_PUBLIC_API_URL` at the Space URL.
 
 Health checks: `/api/health`, interactive API docs at `/docs`, and the Gradio
-status page at `/gradio`.
+status page at `/`.
 
 Hugging Face free Spaces sleep after inactivity and have ephemeral storage.
 In-progress jobs and uploaded media do not survive a restart; use paid persistent
